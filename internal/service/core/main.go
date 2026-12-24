@@ -1,6 +1,7 @@
 package core
 
 import (
+	"encoding/json"
 	"log/slog"
 	"net"
 )
@@ -29,13 +30,21 @@ type Core struct {
 	udpConn net.Conn
 	tcpConn net.Conn
 
+	tcpEncoder *json.Encoder
+	tcpDecoder *json.Decoder
+
 	logger *slog.Logger
+
+	done                chan struct{}
+	requestCommandsChan chan Command
 }
 
 func New(host, tcpPort string, logger *slog.Logger) *Core {
 	return &Core{
-		host:    host,
-		tcpPort: tcpPort,
+		host:                host,
+		tcpPort:             tcpPort,
+		done:                make(chan struct{}),
+		requestCommandsChan: make(chan Command, 100),
 		logger: logger.With(slog.Attr{
 			Key:   "author",
 			Value: slog.StringValue(SlogAuthor),
@@ -51,4 +60,5 @@ func (c *Core) Close() {
 	}
 
 	c.tcpConn.Close()
+	close(c.done)
 }

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	cnst "main/internal/const"
 	"main/internal/entity"
 	"net"
 	"net/netip"
@@ -39,13 +38,17 @@ func (c *Core) Link(ctx context.Context, MAC net.HardwareAddr, setInstructions f
 
 	c.logger.Debug("отправляю запрос на сопряжение")
 
-	if err := json.NewEncoder(tcpConn).Encode(request); err != nil {
+	encoder := json.NewEncoder(tcpConn)
+	c.tcpEncoder = encoder
+
+	if err := encoder.Encode(request); err != nil {
 		tcpConn.Close()
 		return fmt.Errorf("ошибка при отправке запроса в ядро по tcp: %w", err)
 	}
 
 	tcpConn.SetReadDeadline(time.Now().Add(StartLinkResponseTimeout))
 	decoder := json.NewDecoder(tcpConn)
+	c.tcpDecoder = decoder
 
 	var resp StartLinkResponse
 	errChan := make(chan error, 1)
@@ -221,14 +224,14 @@ func (c *Core) Link(ctx context.Context, MAC net.HardwareAddr, setInstructions f
 }
 
 func (c *Core) ProcessTCPConnection(ctx context.Context) error {
+	c.StartProcessRequestCommands()
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		default:
-			buf := make([]byte, c.mtu+cnst.FrameSizeAddtitional)
-			bytes, err := c.tcpConn.Read(buf)
-			if err != nil {
+			var command Command
+			if err := c.tcpDecoder.Decode(&command); err != nil {
 				if errors.Is(err, net.ErrClosed) {
 					return nil
 				}
@@ -241,9 +244,17 @@ func (c *Core) ProcessTCPConnection(ctx context.Context) error {
 				continue
 			}
 
-			pack := buf[:bytes]
+			if command.Direction == CommandDirectionResponse {
+				c.logger.Warn("пришла неизвестный ответ", slog.Any("type", command.Type))
+				continue
+			}
 
-			c.logger.Info("пришел пакет из tcp соединения, обработка команд не реализована, обработан не будет.", slog.String("package", string(pack)))
+			select {
+			case c.requestCommandsChan <- command:
+				c.logger.Debug("принята команда", slog.Any("type", command.Type))
+			case <-c.done:
+				return nil
+			}
 		}
 	}
 }
